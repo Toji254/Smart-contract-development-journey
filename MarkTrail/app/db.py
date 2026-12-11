@@ -560,6 +560,7 @@ class Database:
                     description TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'RECEIVED',
                     owner_id INTEGER REFERENCES users(id),
+                    owner_role TEXT,
                     resolution_reason TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -571,6 +572,7 @@ class Database:
                     actor_id INTEGER REFERENCES users(id),
                     action TEXT NOT NULL,
                     details TEXT NOT NULL,
+                    visibility TEXT NOT NULL DEFAULT 'STUDENT',
                     created_at TEXT NOT NULL
                 );
 
@@ -627,6 +629,47 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS idx_notifications_user_created
                     ON notifications(user_id, created_at);
+                """
+            )
+
+        # Additive case-tracking migrations. Legacy staff notes are private by
+        # default; only the original case receipt remains visible to students.
+        with self.transaction() as conn:
+            case_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(examination_cases)").fetchall()
+            }
+            if "owner_role" not in case_columns:
+                conn.execute("ALTER TABLE examination_cases ADD COLUMN owner_role TEXT")
+            conn.execute(
+                """
+                UPDATE examination_cases
+                SET owner_role = (SELECT role FROM users WHERE users.id = examination_cases.owner_id)
+                WHERE owner_role IS NULL AND owner_id IS NOT NULL
+                """
+            )
+            event_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(examination_case_events)").fetchall()
+            }
+            if "visibility" not in event_columns:
+                conn.execute(
+                    "ALTER TABLE examination_case_events ADD COLUMN visibility TEXT NOT NULL DEFAULT 'STUDENT'"
+                )
+                conn.execute(
+                    """
+                    UPDATE examination_case_events SET visibility = 'STAFF'
+                    WHERE action NOT IN ('RECEIVED', 'CASE_RECEIVED')
+                    """
+                )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_examination_cases_owner_queue
+                ON examination_cases(owner_role, owner_id, status, updated_at)
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_examination_case_events_visibility
+                ON examination_case_events(case_id, visibility, created_at)
                 """
             )
 

@@ -1678,6 +1678,38 @@ class AppService:
             )
         return {"id": exception_id, "status": decision}
 
+    @staticmethod
+    def _case_category_owner_role(category: str) -> str:
+        if category in {"UNIT_REGISTRATION", "INCORRECT_IDENTITY"}:
+            return "registry"
+        if category in {"ATTENDANCE_DISPUTE", "EXAMINATION_CARD", "SUPPLEMENTARY_SPECIAL"}:
+            return "exam_office"
+        if category == "PUBLICATION_DELAY":
+            return "portal_operator"
+        if category == "OTHER":
+            return "registry"
+        return "lecturer"
+
+    @staticmethod
+    def _case_public_status_message(status: str, resolution_reason: str = "") -> str:
+        messages = {
+            "AWAITING_ACKNOWLEDGEMENT": "The responsible office has acknowledged your request.",
+            "UNDER_INVESTIGATION": "Your request is being reviewed.",
+            "AWAITING_STUDENT_INFORMATION": "The university needs more information from you. Open this case to respond.",
+            "REFERRED_TO_ACADEMIC_REGISTRY": "Your case has been referred to the Academic Registry for the next step.",
+            "REFERRED_TO_LECTURER": "Your case has been referred to the responsible lecturer.",
+            "REFERRED_TO_EXAM_OFFICE": "Your case has been referred to the Examination Office.",
+            "REFERRED_TO_PORTAL_OPERATOR": "Your case has been referred to the team responsible for the student portal.",
+            "ESCALATED": "Your case has been escalated for further attention.",
+            "RESOLUTION_PROPOSED": "A proposed outcome has been recorded and is awaiting the required review.",
+            "RESOLVED": "An authorized reviewer has confirmed the case outcome. Check the university's official system for the academic record.",
+            "REJECTED": "A decision has been recorded for your case. Review the explanation below.",
+        }
+        message = messages.get(status, "Your case has been updated.")
+        if status in {"RESOLVED", "REJECTED"} and resolution_reason.strip():
+            message += " " + resolution_reason.strip()
+        return message
+
     def create_examination_case(
         self,
         user_id: int,
@@ -1687,53 +1719,136 @@ class AppService:
         assessment_id: str = "",
     ) -> dict:
         self.require_role(user_id, {"student"})
-        if not description.strip():
+        description = description.strip()
+        if not description:
             raise AppError("A case description is required.", 400)
+        if len(description) > 4000:
+            raise AppError("The case description must be 4,000 characters or fewer.", 400)
         allowed_categories = {
-            "MISSING_CAT_MARK","MISSING_ASSIGNMENT_MARK","MISSING_EXAM_MARK",
-            "INCORRECT_MARK","UNIT_REGISTRATION","ATTENDANCE_DISPUTE",
-            "EXAMINATION_CARD","SUPPLEMENTARY_SPECIAL","PUBLICATION_DELAY",
-            "INCORRECT_IDENTITY","OTHER",
+            "MISSING_CAT_MARK", "MISSING_ASSIGNMENT_MARK", "MISSING_EXAM_MARK",
+            "INCORRECT_MARK", "UNIT_REGISTRATION", "ATTENDANCE_DISPUTE",
+            "EXAMINATION_CARD", "SUPPLEMENTARY_SPECIAL", "PUBLICATION_DELAY",
+            "INCORRECT_IDENTITY", "OTHER",
         }
         if category not in allowed_categories:
-            raise AppError("Invalid examination query category.", 400)
+            raise AppError("Invalid academic issue category.", 400)
+
+        course_id = course_id.strip()
+        assessment_id = assessment_id.strip()
         with self.db.transaction() as conn:
-            now = utc_now()
-            case_id = "MT-" + str(secrets.randbelow(900000) + 100000)
-            owner_role = "lecturer"
-            if category in {"UNIT_REGISTRATION","INCORRECT_IDENTITY"}:
-                owner_role = "registry"
-            elif category in {"ATTENDANCE_DISPUTE","EXAMINATION_CARD","SUPPLEMENTARY_SPECIAL"}:
-                owner_role = "exam_office"
-            elif category in {"PUBLICATION_DELAY"}:
-                owner_role = "portal_operator"
-            owner = conn.execute(
-                "SELECT id FROM users WHERE role=? AND active=1 ORDER BY id LIMIT 1",
-                (owner_role,),
+            course = None
+            if assessment_id:
+                assessment = conn.execute(
+                    """
+                    SELECT a.id, a.course_id, c.lecturer_id
+                    FROM assessments a
+                    JOIN courses c ON c.id = a.course_id
+                    JOIN enrollments e ON e.course_id = a.course_id AND e.student_id = ?
+                    WHERE a.id = ?
+                    """,
+                    (user_id, assessment_id),
+                ).fetchone()
+                if not assessment:
+                    raise AppError("Assessment not found for your registered units.", 404)
+                if course_id and course_id != assessment["course_id"]:
+                    raise AppError("The selected assessment does not belong to the selected unit.", 400)
+                course_id = str(assessment["course_id"])
+                course = assessment
+            elif course_id:
+                course = conn.execute(
+                    """
+                    SELECT c.id AS course_id, c.lecturer_id
+                    FROM courses c
+                    JOIN enrollments e ON e.course_id = c.id AND e.student_id = ?
+                    WHERE c.id = ?
+                    """,
+                    (user_id, course_id),
+                ).fetchone()
+                if not course:
+                    raise AppError("Unit not found in your registered courses.", 404)
+
+            owner_role = self._case_category_owner_role(category)
+            owner_id = None
+            # Route marks issues only to an active lecturer assigned to this
+            # student's unit. Otherwise use the lecturer team queue.
+            if owner_role == "lecturer" and course_id:
+                preferred_lecturer_id = course["lecturer_id"] if course else None
+                if preferred_lecturer_id:
+                    preferred = conn.execute(
+                        "SELECT id FROM users WHERE id = ? AND role = 'lecturer' AND active = 1",
+                        (preferred_lecturer_id,),
+                    ).fetchone()
+                    if preferred:
+                        owner_id = int(preferred["id"])
+                if owner_id is None:
+                    assigned = conn.execute(
+                        """
+                        SELECT u.id
+                        FROM course_lecturers cl
+                        JOIN users u ON u.id = cl.lecturer_id
+                        WHERE cl.course_id = ? AND cl.active = 1
+                          AND u.role = 'lecturer' AND u.active = 1
+                        ORDER BY cl.assigned_at, cl.lecturer_id
+                        LIMIT 1
+                        """,
+                        (course_id,),
+                    ).fetchone()
+                    if assigned:
+                        owner_id = int(assigned["id"])
+
+            existing = conn.execute(
+                """
+                SELECT id FROM examination_cases
+                WHERE student_id = ? AND category = ?
+                  AND COALESCE(assessment_id, '') = COALESCE(?, '')
+                  AND COALESCE(course_id, '') = COALESCE(?, '')
+                  AND status NOT IN ('RESOLVED', 'REJECTED')
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (user_id, category, assessment_id or None, course_id or None),
             ).fetchone()
+            if existing:
+                raise AppError(
+                    f"You already have an open case for this issue ({existing['id']}). "
+                    "Open that case to add information instead.",
+                    409,
+                )
+
+            now = utc_now()
+            case_id = "MT-" + datetime.now(timezone.utc).strftime("%y%m%d") + "-" + uuid.uuid4().hex[:8].upper()
             conn.execute(
                 """
                 INSERT INTO examination_cases
                 (id, student_id, course_id, assessment_id, category, description,
-                 status, owner_id, created_at, updated_at)
-                VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, 'RECEIVED', ?, ?, ?)
+                 status, owner_id, owner_role, created_at, updated_at)
+                VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, 'RECEIVED', ?, ?, ?, ?)
                 """,
-                (
-                    case_id, user_id, course_id, assessment_id, category,
-                    description.strip(), int(owner["id"]) if owner else None, now, now,
-                ),
+                (case_id, user_id, course_id, assessment_id, category, description,
+                 owner_id, owner_role, now, now),
             )
             conn.execute(
                 """
                 INSERT INTO examination_case_events
-                (case_id, actor_id, action, details, created_at)
-                VALUES (?, ?, 'RECEIVED', 'Student submitted examination query.', ?)
+                (case_id, actor_id, action, details, visibility, created_at)
+                VALUES (?, ?, 'CASE_RECEIVED', ?, 'STUDENT', ?)
                 """,
-                (case_id, user_id, now),
+                (case_id, user_id, "Your request has been received and added to the case queue.", now),
             )
-            self._audit(conn, "EXAMINATION_CASE", case_id, user_id, "CASE_CREATED",
-                        {"category": category, "owner_role": owner_role})
-        return {"id": case_id, "status": "RECEIVED"}
+            self._audit(
+                conn, "EXAMINATION_CASE", case_id, user_id, "CASE_CREATED",
+                {"category": category, "owner_role": owner_role,
+                 "course_id": course_id or None, "assessment_id": assessment_id or None},
+            )
+            self._notify(
+                conn, user_id, "CASE_UPDATE", f"Request received · {case_id}",
+                "Your academic request has been received. You can follow its progress in My cases.", now,
+            )
+            if owner_id:
+                self._notify(
+                    conn, owner_id, "CASE_ASSIGNED", f"New academic case · {case_id}",
+                    "A student has submitted a case for one of your assigned units.", now,
+                )
+        return {"id": case_id, "status": "RECEIVED", "owner_role": owner_role}
 
     def student_examination_cases(self, user_id: int) -> list[dict]:
         self.require_role(user_id, {"student"})
@@ -1741,11 +1856,15 @@ class AppService:
         try:
             rows = conn.execute(
                 """
-                SELECT c.*, u.full_name AS owner_name
+                SELECT c.*, owner.full_name AS owner_name,
+                       course.code AS course_code, course.title AS course_title,
+                       assessment.name AS assessment_name
                 FROM examination_cases c
-                LEFT JOIN users u ON u.id = c.owner_id
+                LEFT JOIN users owner ON owner.id = c.owner_id
+                LEFT JOIN courses course ON course.id = c.course_id
+                LEFT JOIN assessments assessment ON assessment.id = c.assessment_id
                 WHERE c.student_id = ?
-                ORDER BY c.created_at DESC
+                ORDER BY c.updated_at DESC, c.created_at DESC
                 """,
                 (user_id,),
             ).fetchall()
@@ -1755,9 +1874,11 @@ class AppService:
                 item["events"] = [
                     dict(event) for event in conn.execute(
                         """
-                        SELECT action, details, created_at
-                        FROM examination_case_events
-                        WHERE case_id = ? ORDER BY created_at, id
+                        SELECT e.action, e.details, e.created_at, u.full_name AS actor_name
+                        FROM examination_case_events e
+                        LEFT JOIN users u ON u.id = e.actor_id
+                        WHERE e.case_id = ? AND e.visibility = 'STUDENT'
+                        ORDER BY e.created_at, e.id
                         """,
                         (row["id"],),
                     ).fetchall()
@@ -1770,20 +1891,60 @@ class AppService:
     def staff_examination_cases(self, user_id: int) -> list[dict]:
         user = self.require_role(
             user_id,
-            {"lecturer","registry","exam_office","portal_operator","reviewer","admin"},
+            {"lecturer", "registry", "exam_office", "portal_operator", "reviewer", "admin"},
         )
         conn = self.db.connect()
         try:
+            query = """
+                SELECT c.*, student.full_name AS student_name,
+                       student.username AS student_username,
+                       student.reg_number AS registration_number,
+                       course.code AS course_code, course.title AS course_title,
+                       assessment.name AS assessment_name,
+                       owner.full_name AS owner_name
+                FROM examination_cases c
+                JOIN users student ON student.id = c.student_id
+                LEFT JOIN courses course ON course.id = c.course_id
+                LEFT JOIN assessments assessment ON assessment.id = c.assessment_id
+                LEFT JOIN users owner ON owner.id = c.owner_id
+            """
             if user["role"] == "admin":
+                rows = conn.execute(query + " ORDER BY c.updated_at DESC, c.created_at DESC").fetchall()
+            elif user["role"] == "reviewer":
                 rows = conn.execute(
-                    "SELECT * FROM examination_cases ORDER BY created_at DESC"
+                    query + """
+                    WHERE c.owner_id = ? OR (c.owner_id IS NULL AND c.owner_role = ?)
+                       OR c.status = 'RESOLUTION_PROPOSED'
+                    ORDER BY c.updated_at DESC, c.created_at DESC
+                    """,
+                    (user_id, user["role"]),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM examination_cases WHERE owner_id=? ORDER BY created_at DESC",
-                    (user_id,),
+                    query + """
+                    WHERE c.owner_id = ?
+                       OR (c.owner_id IS NULL AND c.owner_role = ?)
+                    ORDER BY c.updated_at DESC, c.created_at DESC
+                    """,
+                    (user_id, user["role"]),
                 ).fetchall()
-            return [dict(row) for row in rows]
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["events"] = [
+                    dict(event) for event in conn.execute(
+                        """
+                        SELECT e.action, e.details, e.visibility, e.created_at,
+                               u.full_name AS actor_name
+                        FROM examination_case_events e
+                        LEFT JOIN users u ON u.id = e.actor_id
+                        WHERE e.case_id = ? ORDER BY e.created_at, e.id
+                        """,
+                        (row["id"],),
+                    ).fetchall()
+                ]
+                result.append(item)
+            return result
         finally:
             conn.close()
 
@@ -1796,56 +1957,168 @@ class AppService:
         resolution_reason: str = "",
     ) -> dict:
         allowed_statuses = {
-            "AWAITING_ACKNOWLEDGEMENT","UNDER_INVESTIGATION",
-            "AWAITING_STUDENT_INFORMATION","REFERRED_TO_ACADEMIC_REGISTRY",
-            "REFERRED_TO_LECTURER","REFERRED_TO_EXAM_OFFICE",
-            "ESCALATED","RESOLVED","REJECTED",
+            "AWAITING_ACKNOWLEDGEMENT", "UNDER_INVESTIGATION",
+            "AWAITING_STUDENT_INFORMATION", "REFERRED_TO_ACADEMIC_REGISTRY",
+            "REFERRED_TO_LECTURER", "REFERRED_TO_EXAM_OFFICE",
+            "REFERRED_TO_PORTAL_OPERATOR", "ESCALATED",
+            "RESOLUTION_PROPOSED", "RESOLVED", "REJECTED",
         }
         if status not in allowed_statuses:
-            raise AppError("Invalid examination case status.", 400)
-        if status in {"RESOLVED","REJECTED"} and not resolution_reason.strip():
-            raise AppError("A resolution reason is required to close this case.", 400)
+            raise AppError("Invalid academic case status.", 400)
+        details = details.strip()
+        resolution_reason = resolution_reason.strip()
+        if status in {"RESOLUTION_PROPOSED", "RESOLVED", "REJECTED"} and not resolution_reason:
+            raise AppError("A reason is required for a proposed or final decision.", 400)
+        if len(details) > 2000 or len(resolution_reason) > 2000:
+            raise AppError("Case notes must be 2,000 characters or fewer.", 400)
+
         user = self.require_role(
             user_id,
-            {"lecturer","registry","exam_office","portal_operator","reviewer","admin"},
+            {"lecturer", "registry", "exam_office", "portal_operator", "reviewer", "admin"},
         )
+        referral_roles = {
+            "REFERRED_TO_ACADEMIC_REGISTRY": "registry",
+            "REFERRED_TO_LECTURER": "lecturer",
+            "REFERRED_TO_EXAM_OFFICE": "exam_office",
+            "REFERRED_TO_PORTAL_OPERATOR": "portal_operator",
+        }
+        if status in {"RESOLVED", "REJECTED"} and user["role"] not in {"reviewer", "admin"}:
+            raise AppError("Only an authorized reviewer or administrator can close a case.", 403)
+
         with self.db.transaction() as conn:
-            row = conn.execute(
-                "SELECT * FROM examination_cases WHERE id=?",
-                (case_id,),
-            ).fetchone()
+            row = conn.execute("SELECT * FROM examination_cases WHERE id = ?", (case_id,)).fetchone()
             if not row:
-                raise AppError("Examination case not found.", 404)
-            if user["role"] != "admin" and row["owner_id"] != user_id:
-                raise AppError("This case is not assigned to you.", 403)
+                raise AppError("Academic case not found.", 404)
+            owns_case = (
+                row["owner_id"] == user_id
+                or (row["owner_id"] is None and row["owner_role"] == user["role"])
+                or (user["role"] == "reviewer" and row["status"] == "RESOLUTION_PROPOSED")
+            )
+            if user["role"] != "admin" and not owns_case:
+                raise AppError("This case is not assigned to your account or team.", 403)
+            if row["status"] in {"RESOLVED", "REJECTED"}:
+                raise AppError("This case is closed. Reopen it through the approved review process.", 409)
+
             now = utc_now()
+            target_role = referral_roles.get(status)
+            if target_role:
+                next_owner_id, next_owner_role = None, target_role
+            else:
+                next_owner_id = int(row["owner_id"]) if row["owner_id"] is not None else user_id
+                next_owner_role = row["owner_role"] or user["role"]
+
             conn.execute(
                 """
                 UPDATE examination_cases
-                SET status=?, resolution_reason=NULLIF(?, ''), updated_at=?
-                WHERE id=?
+                SET status = ?, owner_id = ?, owner_role = ?,
+                    resolution_reason = NULLIF(?, ''), updated_at = ?
+                WHERE id = ?
                 """,
-                (status, resolution_reason.strip(), now, case_id),
+                (status, next_owner_id, next_owner_role, resolution_reason, now, case_id),
+            )
+            staff_note = details or "Case status updated."
+            if target_role:
+                staff_note += f" Ownership transferred to the {target_role.replace('_', ' ')} queue."
+            conn.execute(
+                """
+                INSERT INTO examination_case_events
+                (case_id, actor_id, action, details, visibility, created_at)
+                VALUES (?, ?, ?, ?, 'STAFF', ?)
+                """,
+                (case_id, user_id, status, staff_note, now),
+            )
+            public_message = self._case_public_status_message(status, resolution_reason)
+            conn.execute(
+                """
+                INSERT INTO examination_case_events
+                (case_id, actor_id, action, details, visibility, created_at)
+                VALUES (?, ?, ?, ?, 'STUDENT', ?)
+                """,
+                (case_id, user_id, status, public_message, now),
+            )
+            self._audit(
+                conn, "EXAMINATION_CASE", case_id, user_id, f"CASE_{status}",
+                {"details": details, "resolution_reason": resolution_reason,
+                 "previous_owner_id": row["owner_id"], "previous_owner_role": row["owner_role"],
+                 "next_owner_id": next_owner_id, "next_owner_role": next_owner_role},
+            )
+            self._notify(
+                conn, int(row["student_id"]), "CASE_UPDATE", f"Case update · {case_id}",
+                public_message, now,
+            )
+            if target_role:
+                recipients = conn.execute(
+                    "SELECT id FROM users WHERE role = ? AND active = 1", (target_role,)
+                ).fetchall()
+                for recipient in recipients:
+                    self._notify(
+                        conn, int(recipient["id"]), "CASE_ASSIGNED",
+                        f"Case referred to your team · {case_id}",
+                        "A case has been referred to your team's queue and needs triage.", now,
+                    )
+            elif next_owner_id and next_owner_id != user_id:
+                self._notify(
+                    conn, next_owner_id, "CASE_UPDATE", f"Case update · {case_id}",
+                    "A case assigned to you has been updated.", now,
+                )
+        return {"id": case_id, "status": status, "owner_role": next_owner_role}
+
+    def respond_to_examination_case(self, user_id: int, case_id: str, message: str) -> dict:
+        self.require_role(user_id, {"student"})
+        message = message.strip()
+        if len(message) < 5:
+            raise AppError("Please provide a little more information.", 400)
+        if len(message) > 4000:
+            raise AppError("Your response must be 4,000 characters or fewer.", 400)
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM examination_cases WHERE id = ? AND student_id = ?",
+                (case_id, user_id),
+            ).fetchone()
+            if not row:
+                raise AppError("Academic case not found.", 404)
+            if row["status"] != "AWAITING_STUDENT_INFORMATION":
+                raise AppError("This case is not currently waiting for a student response.", 409)
+            now = utc_now()
+            conn.execute(
+                """
+                INSERT INTO examination_case_events
+                (case_id, actor_id, action, details, visibility, created_at)
+                VALUES (?, ?, 'STUDENT_RESPONSE', ?, 'STUDENT', ?)
+                """,
+                (case_id, user_id, message, now),
+            )
+            conn.execute(
+                "UPDATE examination_cases SET status = 'UNDER_INVESTIGATION', updated_at = ? WHERE id = ?",
+                (now, case_id),
             )
             conn.execute(
                 """
                 INSERT INTO examination_case_events
-                (case_id, actor_id, action, details, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                (case_id, actor_id, action, details, visibility, created_at)
+                VALUES (?, ?, 'UNDER_INVESTIGATION',
+                        'Your response has been added to the case.', 'STUDENT', ?)
                 """,
-                (case_id, user_id, status, details.strip(), now),
+                (case_id, user_id, now),
             )
             self._audit(
-                conn, "EXAMINATION_CASE", case_id, user_id, f"CASE_{status}",
-                {"details": details.strip(), "resolution_reason": resolution_reason.strip()},
+                conn, "EXAMINATION_CASE", case_id, user_id, "CASE_STUDENT_RESPONSE",
+                {"message_length": len(message), "assigned_role": row["owner_role"]},
             )
-            if status in {"RESOLVED","REJECTED"}:
+            if row["owner_id"]:
+                recipients = [{"id": row["owner_id"]}]
+            else:
+                recipients = conn.execute(
+                    "SELECT id FROM users WHERE role = ? AND active = 1",
+                    (row["owner_role"],),
+                ).fetchall()
+            for recipient in recipients:
                 self._notify(
-                    conn, int(row["student_id"]), "CASE_UPDATE",
-                    f"Examination case {case_id} updated",
-                    f"The case status is {status.lower()}. {resolution_reason.strip()}",
+                    conn, int(recipient["id"]), "CASE_RESPONSE",
+                    f"Student response received · {case_id}",
+                    "The student has responded to a request for information.", now,
                 )
-        return {"id": case_id, "status": status}
+        return {"id": case_id, "status": "UNDER_INVESTIGATION"}
 
     def lecturer_batches(self, user_id: int) -> list[dict]:
         self.require_role(user_id, {"lecturer"})
