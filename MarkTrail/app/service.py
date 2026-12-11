@@ -1871,6 +1871,10 @@ class AppService:
             result = []
             for row in rows:
                 item = dict(row)
+                # Proposed decision reasons remain staff-only until a final
+                # reviewer decision is recorded.
+                if item["status"] not in {"RESOLVED", "REJECTED"}:
+                    item["resolution_reason"] = None
                 item["events"] = [
                     dict(event) for event in conn.execute(
                         """

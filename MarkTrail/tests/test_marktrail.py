@@ -2341,12 +2341,25 @@ class MarkTrailPortalFeatureTests(unittest.TestCase):
             conn.close()
         reviewer_cases = self.service.staff_examination_cases(reviewer_id)
         self.assertTrue(any(item["id"] == created["id"] for item in reviewer_cases))
+        proposed_student_case = next(
+            item for item in self.service.student_examination_cases(int(self.student_id))
+            if item["id"] == created["id"]
+        )
+        self.assertIsNone(proposed_student_case["resolution_reason"])
         resolved = self.service.update_examination_case(
             reviewer_id, created["id"], "RESOLVED",
             "The supporting record was reviewed and the case outcome is confirmed.",
             "The authorized review is complete. The official record must be checked in the university system.",
         )
         self.assertEqual(resolved["status"], "RESOLVED")
+        final_student_case = next(
+            item for item in self.service.student_examination_cases(int(self.student_id))
+            if item["id"] == created["id"]
+        )
+        self.assertEqual(
+            final_student_case["resolution_reason"],
+            "The authorized review is complete. The official record must be checked in the university system.",
+        )
         lecturer_cases = self.service.staff_examination_cases(int(self.lecturer_id))
         self.assertFalse(any(item["id"] == created["id"] for item in lecturer_cases))
 
