@@ -19,7 +19,9 @@ const state = {
   evidenceSelectedAssessment: "",
   evidenceSelectedSession: "",
   evidenceDetail: null,
-  evidenceDocumentAnalyses: {}
+  evidenceDocumentAnalyses: {},
+  studentCases: [],
+  staffCases: []
 };
 let bulkActivationCredentials = [];
 
@@ -244,13 +246,14 @@ function showView(view) {
   document.querySelectorAll(".panel").forEach((panel) => panel.classList.add("hidden"));
   const role = state.user.role;
   const panelMap = {
-    student: { home: "student-panel", marks: "student-panel", progress: "student-panel", reports: "student-panel", audit: "audit-panel" },
-    lecturer: { home: "lecturer-panel", completeness: "lecturer-panel", batches: "lecturer-panel", reports: "lecturer-panel", evidence: "evidence-panel", audit: "audit-panel" },
-    reviewer: { home: "reviewer-panel", verify: "reviewer-panel", evidence: "evidence-panel", audit: "audit-panel" },
-    exam_office: { home: "exam-office-panel", process: "exam-office-panel", evidence: "evidence-panel", audit: "audit-panel" },
-    portal_operator: { home: "portal-operator-panel", import: "portal-operator-panel", audit: "audit-panel" },
+    student: { home: "student-panel", marks: "student-panel", progress: "student-panel", reports: "student-panel", cases: "student-panel", audit: "audit-panel" },
+    lecturer: { home: "lecturer-panel", completeness: "lecturer-panel", batches: "lecturer-panel", reports: "lecturer-panel", cases: "case-panel", evidence: "evidence-panel", audit: "audit-panel" },
+    reviewer: { home: "reviewer-panel", verify: "reviewer-panel", cases: "case-panel", evidence: "evidence-panel", audit: "audit-panel" },
+    exam_office: { home: "exam-office-panel", process: "exam-office-panel", cases: "case-panel", evidence: "evidence-panel", audit: "audit-panel" },
+    portal_operator: { home: "portal-operator-panel", import: "portal-operator-panel", cases: "case-panel", audit: "audit-panel" },
     senate_office: { home: "senate-panel", review: "senate-panel", audit: "audit-panel" },
-    admin: { home: "admin-panel", setup: "admin-panel", completeness: "admin-panel", evidence: "evidence-panel", audit: "audit-panel" }
+    registry: { home: "case-panel", cases: "case-panel" },
+    admin: { home: "admin-panel", setup: "admin-panel", completeness: "admin-panel", cases: "case-panel", evidence: "evidence-panel", audit: "audit-panel" }
   };
   const id = panelMap[role]?.[view] || panelMap[role]?.home;
   if (id) {
@@ -260,15 +263,9 @@ function showView(view) {
       section.classList.toggle("hidden", section.dataset.roleView !== view);
     });
   }
-  $("#reconcile-audit").classList.toggle(
-    "hidden",
-    role !== "admin" || view !== "audit"
-  );
+  $("#reconcile-audit").classList.toggle("hidden", role !== "admin" || view !== "audit");
   $("#dashboard-stats").classList.toggle("hidden", view !== "home");
-  $("#chain-indicator").classList.toggle(
-    "hidden",
-    role !== "admin" || view !== "home"
-  );
+  $("#chain-indicator").classList.toggle("hidden", role !== "admin" || view !== "home");
   document.querySelectorAll("#nav button").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === view);
   });
@@ -277,32 +274,32 @@ function showView(view) {
 
 function updatePageHeading(view) {
   const homeTitles = {
-    student: ["My academic record", "Marks, examination issues and progress in one place."],
-    lecturer: ["Teaching workspace", "Your assessment submissions and student requests."],
-    reviewer: ["Department review", "Batches awaiting departmental review."],
-    exam_office: ["Examination operations", "Approved marks and examination evidence in progress."],
-    portal_operator: ["Results publication", "Results ready for import and publication."],
-    senate_office: ["Senate decisions", "Results requiring an authorised Senate decision."],
-    admin: ["Institution overview", "Account and academic workflow administration."]
+    student: ["My academic record", "Follow your requests, view updates and check academic context."],
+    lecturer: ["Teaching workspace", "Your assigned work and academic cases."],
+    reviewer: ["Department review", "Cases and decisions that need your attention."],
+    exam_office: ["Examination operations", "Examination cases, evidence and handoffs."],
+    portal_operator: ["Student portal operations", "Requests involving publication and portal records."],
+    senate_office: ["Senate decisions", "Results requiring an authorized Senate decision."],
+    registry: ["Academic Registry", "Review student cases in the Registry queue."],
+    admin: ["Institution overview", "Case activity, system configuration and operational oversight."]
   };
   const titles = {
-    home: ["Dashboard", "The current state of your marks workflow."],
-    marks: ["My marks", "See what's published and what still needs attention."],
-    progress: ["My exam progress", "See the evidence recorded for your own assessments."],
-    reports: ["My reports", "See updates on the missing marks you reported."],
-    batches: ["Upload and batches", "Upload marks and follow their progress."],
-    verify: ["Review batches", "Check submitted marks and approve them for processing."],
-    process: ["Process batches", "Record exam-office processing."],
-    import: ["Publish marks", "Make processed marks available to students."],
-    setup: ["Institution setup", "Users, courses, rosters, assessments and release policies."],
-    completeness: ["Unit completeness", "Find missing and delayed assessment components across your courses."],
-    review: ["Senate approvals", "Approve or defer final-result batches with a meeting reference."],
-    evidence: ["Assessment evidence", "Track attendance, scripts, custody and marking before marks are submitted."],
-    audit: ["Batch history", "Follow the handoffs and see what changed."]
+    home: ["Dashboard", "Your current work and the next actions."],
+    marks: ["Academic context", "View available assessment information from the configured source."],
+    progress: ["Assessment progress", "See the evidence recorded for your own assessments."],
+    reports: ["Previous reports", "Review earlier missing-mark reports."],
+    cases: ["Academic cases", "Follow requests, ownership, updates and decisions."],
+    batches: ["Existing submissions", "Legacy marks workflow tools retained for authorized use."],
+    verify: ["Review batches", "Existing assessment review tools."],
+    process: ["Processing queue", "Existing examination-office tools."],
+    import: ["Portal operations", "Existing result publication tools."],
+    setup: ["Institution setup", "User accounts and current academic configuration."],
+    completeness: ["Academic context", "Review available assessment status information."],
+    review: ["Senate approvals", "Existing Senate review tools."],
+    evidence: ["Assessment evidence", "Review attendance, scripts and supporting records."],
+    audit: ["History", "Review recorded actions and changes."]
   };
-  const item = view === "home"
-    ? homeTitles[state.user?.role] || titles.home
-    : titles[view] || titles.home;
+  const item = view === "home" ? homeTitles[state.user?.role] || titles.home : titles[view] || titles.home;
   $("#page-title").textContent = item[0];
   $("#page-subtitle").textContent = item[1];
 }
@@ -319,13 +316,14 @@ function bindHomeNavigation(root) {
 function buildNav() {
   const role = state.user.role;
   const views = {
-    student: [["home", "Dashboard"], ["marks", "My marks"], ["progress", "Exam progress"], ["reports", "My reports"], ["audit", "History"]],
-    lecturer: [["home", "Dashboard"], ["completeness", "Unit completeness"], ["batches", "Upload & batches"], ["evidence", "Exam evidence"], ["reports", "Issues"], ["audit", "History"]],
-    reviewer: [["home", "Dashboard"], ["verify", "Review batches"], ["evidence", "Exam evidence"], ["audit", "History"]],
-    exam_office: [["home", "Dashboard"], ["process", "Process batches"], ["evidence", "Exam evidence"], ["audit", "History"]],
-    portal_operator: [["home", "Dashboard"], ["import", "Publish marks"], ["audit", "History"]],
-    senate_office: [["home", "Dashboard"], ["review", "Senate approvals"], ["audit", "History"]],
-    admin: [["home", "Dashboard"], ["completeness", "Unit completeness"], ["setup", "Setup"], ["evidence", "Exam evidence"], ["audit", "History"]]
+    student: [["home", "Home"], ["cases", "My cases"], ["marks", "Academic context"], ["progress", "Exam progress"], ["audit", "History"]],
+    lecturer: [["home", "Home"], ["cases", "Case queue"], ["completeness", "Unit status"], ["batches", "Existing submissions"], ["evidence", "Exam evidence"], ["audit", "History"]],
+    reviewer: [["home", "Home"], ["cases", "Case queue"], ["verify", "Review batches"], ["evidence", "Exam evidence"], ["audit", "History"]],
+    exam_office: [["home", "Home"], ["cases", "Case queue"], ["process", "Processing"], ["evidence", "Exam evidence"], ["audit", "History"]],
+    portal_operator: [["home", "Home"], ["cases", "Case queue"], ["import", "Portal operations"], ["audit", "History"]],
+    senate_office: [["home", "Home"], ["review", "Senate approvals"], ["audit", "History"]],
+    registry: [["cases", "Case queue"]],
+    admin: [["home", "Home"], ["cases", "All cases"], ["completeness", "Academic context"], ["setup", "Setup"], ["evidence", "Exam evidence"], ["audit", "History"]]
   };
   $("#nav").innerHTML = (views[role] || [])
     .map(([value, label]) => '<button data-view="' + value + '">' + label + "</button>")
@@ -382,13 +380,14 @@ async function loadDashboard() {
 
 // ── Student ──────────────────────────────────────────────────
 async function loadStudent() {
-  const [marksData, reportsData, notificationData, progressData, readinessData, attachmentsData] = await Promise.all([
+  const [marksData, reportsData, notificationData, progressData, readinessData, attachmentsData, casesData] = await Promise.all([
     api("/api/student/marks"),
     api("/api/student/reports"),
     api("/api/student/notifications"),
     api("/api/student/progress"),
     api("/api/student/unit-readiness"),
-    api("/api/evidence/attachments?owner_type=CASE")
+    api("/api/evidence/attachments?owner_type=CASE"),
+    api("/api/student/examination-cases")
   ]);
   state.studentAttachments = attachmentsData.attachments || [];
   const notifications = notificationData.notifications;
@@ -402,25 +401,48 @@ async function loadStudent() {
   const publishedCount = marksData.marks.filter((mark) =>
     mark.pipeline_stage === "PUBLISHED"
   ).length;
-  const openReportCount = reportsData.reports.filter((report) =>
-    !["RESOLVED", "REJECTED"].includes(report.status)
+  const studentCases = casesData.cases || [];
+  state.studentCases = studentCases;
+  const activeCaseCount = studentCases.filter((item) =>
+    !["RESOLVED", "REJECTED"].includes(item.status)
+  ).length;
+  const awaitingStudentCount = studentCases.filter((item) =>
+    item.status === "AWAITING_STUDENT_INFORMATION"
   ).length;
   const homeSummary = $("#student-home-summary");
   homeSummary.innerHTML =
-    '<div class="home-brief-primary"><p class="eyebrow">MY ACADEMIC RECORD</p>' +
-    "<h2>" + (attentionCount
-      ? attentionCount + (attentionCount === 1 ? " record to check" : " records to check")
-      : "Your record is up to date") + "</h2>" +
-    "<p>" + (attentionCount
-      ? "Review the assessment statuses below. A missing or unpublished result is not a judgment about your eligibility."
-      : "Check your marks and exam progress whenever you need a clear status.") + "</p>" +
-    '<button type="button" class="button primary" data-home-view="marks">Open my marks</button></div>' +
+    '<div class="home-brief-primary"><p class="eyebrow">MY REQUESTS</p>' +
+    "<h2>" + (activeCaseCount
+      ? activeCaseCount + (activeCaseCount === 1 ? " active case" : " active cases")
+      : "No active cases") + "</h2>" +
+    "<p>" + (awaitingStudentCount
+      ? "At least one case needs information from you. Open My cases to respond."
+      : activeCaseCount
+        ? "Your requests are being handled. Open a case to see the responsible office and latest update."
+        : "When an academic issue needs attention, report it here and follow its progress.") + "</p>" +
+    '<button type="button" class="button primary" data-home-view="cases">Open my cases</button></div>' +
     '<dl class="home-brief-facts">' +
+    "<div><dt>Active cases</dt><dd>" + esc(activeCaseCount) + "</dd></div>" +
     "<div><dt>Published components</dt><dd>" + esc(publishedCount) + "</dd></div>" +
-    "<div><dt>Open reports</dt><dd>" + esc(openReportCount) + "</dd></div>" +
     "<div><dt>Unread updates</dt><dd>" + esc(unreadCount) + "</dd></div>" +
     "</dl>";
   bindHomeNavigation(homeSummary);
+  renderStudentAcademicCases(studentCases);
+  const caseAssessmentSelect = $("#student-case-assessment");
+  if (caseAssessmentSelect) {
+    const previousAssessment = caseAssessmentSelect.value;
+    const uniqueAssessments = [...new Map(
+      (marksData.marks || []).map((item) => [item.assessment_id, item])
+    ).values()];
+    caseAssessmentSelect.innerHTML = '<option value="">No specific assessment</option>' +
+      uniqueAssessments.map((item) =>
+        '<option value="' + esc(item.assessment_id) + '">' +
+        esc(item.course + " · " + item.assessment) + "</option>"
+      ).join("");
+    if (uniqueAssessments.some((item) => item.assessment_id === previousAssessment)) {
+      caseAssessmentSelect.value = previousAssessment;
+    }
+  }
   $("#student-notifications").innerHTML =
     '<div class="section-head compact"><div><p class="eyebrow">UPDATES</p><h2>Notifications' +
     (unreadCount ? " · " + unreadCount + " new" : "") +
@@ -2583,6 +2605,275 @@ $("#evidence-refresh").addEventListener("click", async () => {
   }
 });
 
+
+function caseStatusLabel(status) {
+  const labels = {
+    RECEIVED: "Received",
+    AWAITING_ACKNOWLEDGEMENT: "Awaiting acknowledgement",
+    UNDER_INVESTIGATION: "Under investigation",
+    AWAITING_STUDENT_INFORMATION: "Needs your information",
+    REFERRED_TO_ACADEMIC_REGISTRY: "With Academic Registry",
+    REFERRED_TO_LECTURER: "With lecturer",
+    REFERRED_TO_EXAM_OFFICE: "With Examination Office",
+    REFERRED_TO_PORTAL_OPERATOR: "With portal team",
+    ESCALATED: "Escalated",
+    RESOLUTION_PROPOSED: "Proposed resolution",
+    RESOLVED: "Resolved",
+    REJECTED: "Decision recorded"
+  };
+  return labels[status] || String(status || "Unknown").replaceAll("_", " ").toLowerCase();
+}
+function caseCategoryLabel(category) {
+  const labels = {
+    MISSING_CAT_MARK: "Missing CAT mark",
+    MISSING_ASSIGNMENT_MARK: "Missing coursework or assignment mark",
+    MISSING_EXAM_MARK: "Missing examination mark",
+    INCORRECT_MARK: "Incorrect displayed mark",
+    UNIT_REGISTRATION: "Unit registration discrepancy",
+    ATTENDANCE_DISPUTE: "Examination attendance issue",
+    EXAMINATION_CARD: "Examination card issue",
+    SUPPLEMENTARY_SPECIAL: "Special or supplementary examination issue",
+    PUBLICATION_DELAY: "Result not reflected in the student portal",
+    INCORRECT_IDENTITY: "Student identity or registration detail issue",
+    OTHER: "Other academic issue"
+  };
+  return labels[category] || "Academic issue";
+}
+function caseOfficeLabel(role) {
+  const labels = {
+    lecturer: "Lecturer",
+    registry: "Academic Registry",
+    exam_office: "Examination Office",
+    portal_operator: "Student portal team",
+    reviewer: "Department reviewer",
+    admin: "Institution administration"
+  };
+  return labels[role] || "Team queue";
+}
+function caseEventLabel(action) {
+  const labels = {
+    CASE_RECEIVED: "Request received",
+    AWAITING_ACKNOWLEDGEMENT: "Acknowledged",
+    UNDER_INVESTIGATION: "Investigation updated",
+    AWAITING_STUDENT_INFORMATION: "Information requested",
+    REFERRED_TO_ACADEMIC_REGISTRY: "Referred to Academic Registry",
+    REFERRED_TO_LECTURER: "Referred to lecturer",
+    REFERRED_TO_EXAM_OFFICE: "Referred to Examination Office",
+    REFERRED_TO_PORTAL_OPERATOR: "Referred to portal team",
+    ESCALATED: "Escalated",
+    RESOLUTION_PROPOSED: "Resolution proposed",
+    RESOLVED: "Resolution confirmed",
+    REJECTED: "Decision recorded",
+    STUDENT_RESPONSE: "Your response"
+  };
+  return labels[action] || caseStatusLabel(action);
+}
+
+function renderStudentAcademicCases(cases) {
+  const root = $("#student-case-list");
+  if (!root) return;
+  if (!cases.length) {
+    root.innerHTML = '<div class="card case-empty"><h3>No requests yet</h3><p class="muted">When you submit an academic issue, its reference and updates will appear here.</p></div>';
+    return;
+  }
+  root.innerHTML = cases.map((item) => {
+    const office = caseOfficeLabel(item.owner_role);
+    const assessment = item.assessment_name ? item.course_code + " · " + item.assessment_name : item.course_code || "No assessment linked";
+    const events = (item.events || []).map((event) =>
+      '<li class="case-event"><span class="case-event-marker" aria-hidden="true"></span><div class="case-event-copy"><div class="case-event-heading"><strong>' +
+      esc(caseEventLabel(event.action)) + '</strong><time>' + esc(event.created_at) +
+      '</time></div><p>' + esc(event.details) + '</p></div></li>'
+    ).join("");
+    const responseForm = item.status === "AWAITING_STUDENT_INFORMATION"
+      ? '<form class="student-case-response" data-student-case-response="' + esc(item.id) + '">' +
+        '<label>Reply to the office<textarea name="message" rows="3" minlength="5" maxlength="4000" required placeholder="Add the information requested by the university."></textarea></label>' +
+        '<button type="submit" class="button primary">Send response</button></form>'
+      : "";
+    const owner = item.owner_name ? esc(item.owner_name) + " · " + esc(office) : esc(office) + " queue";
+    return '<article class="academic-case-card"><div class="academic-case-top"><div><p class="eyebrow">' +
+      esc(item.id) + '</p><h3>' + esc(caseCategoryLabel(item.category)) +
+      '</h3><p class="muted">' + esc(assessment) + '</p></div><span class="badge">' +
+      esc(caseStatusLabel(item.status)) + '</span></div><p class="academic-case-description">' +
+      esc(item.description) + '</p><div class="academic-case-owner"><span>Current responsibility</span><strong>' +
+      owner + '</strong></div>' +
+      (item.resolution_reason ? '<p class="case-decision-note"><strong>Decision note</strong> ' + esc(item.resolution_reason) + '</p>' : '') +
+      '<div class="case-timeline"><h4>Case history</h4><ol>' +
+      (events || '<li class="muted">No updates have been recorded yet.</li>') +
+      '</ol></div>' + responseForm + '</article>';
+  }).join("");
+
+  root.querySelectorAll(".student-case-response").forEach((form) => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const input = form.querySelector("textarea[name=message]");
+      const button = form.querySelector('button[type="submit"]');
+      const message = input.value.trim();
+      if (message.length < 5) { toast("Please add a little more information before sending.", "error"); return; }
+      button.disabled = true;
+      try {
+        await api("/api/student/examination-cases/" + encodeURIComponent(form.dataset.studentCaseResponse) + "/response", {
+          method: "POST", body: JSON.stringify({ message })
+        });
+        toast("Your response has been added to the case.");
+        await loadStudent();
+      } catch (error) { toast(error.message, "error"); button.disabled = false; }
+    });
+  });
+}
+
+const staffCaseStatuses = [
+  "AWAITING_ACKNOWLEDGEMENT", "UNDER_INVESTIGATION", "AWAITING_STUDENT_INFORMATION",
+  "REFERRED_TO_ACADEMIC_REGISTRY", "REFERRED_TO_LECTURER", "REFERRED_TO_EXAM_OFFICE",
+  "REFERRED_TO_PORTAL_OPERATOR", "ESCALATED", "RESOLUTION_PROPOSED", "RESOLVED", "REJECTED"
+];
+function renderStaffAcademicCases(cases) {
+  const root = $("#staff-case-list");
+  if (!root) return;
+  const role = state.user?.role;
+  const canClose = ["reviewer", "admin"].includes(role);
+  const visibleStatuses = staffCaseStatuses.filter(status => canClose || !["RESOLVED", "REJECTED"].includes(status));
+  const search = ($("#staff-case-search")?.value || "").trim().toLowerCase();
+  const selectedStatus = $("#staff-case-status")?.value || "";
+  const filtered = cases.filter(item => {
+    const haystack = [
+      item.id, item.student_name, item.student_username, item.registration_number,
+      item.course_code, item.assessment_name, caseCategoryLabel(item.category), item.description
+    ].join(" ").toLowerCase();
+    return (!search || haystack.includes(search)) && (!selectedStatus || item.status === selectedStatus);
+  });
+  const openCount = cases.filter(item => !["RESOLVED", "REJECTED"].includes(item.status)).length;
+  const needsStudent = cases.filter(item => item.status === "AWAITING_STUDENT_INFORMATION").length;
+  const proposed = cases.filter(item => item.status === "RESOLUTION_PROPOSED").length;
+  const summary = $("#staff-case-summary");
+  if (summary) {
+    summary.innerHTML =
+      '<div><span>Open cases</span><strong>' + esc(openCount) + '</strong></div>' +
+      '<div><span>Waiting for student</span><strong>' + esc(needsStudent) + '</strong></div>' +
+      '<div><span>Proposed outcomes</span><strong>' + esc(proposed) + '</strong></div>';
+  }
+  if (!filtered.length) {
+    root.innerHTML = '<div class="card case-empty"><h3>' +
+      (cases.length ? "No cases match these filters" : "Your queue is clear") +
+      '</h3><p class="muted">' +
+      (cases.length ? "Change the search or status filter to see other cases." : "New cases assigned to your account or team will appear here.") +
+      '</p></div>';
+    return;
+  }
+  root.innerHTML = filtered.map(item => {
+    const events = (item.events || []).map(event =>
+      '<li class="case-event"><span class="case-event-marker" aria-hidden="true"></span><div class="case-event-copy"><div class="case-event-heading"><strong>' +
+      esc(caseEventLabel(event.action)) + '</strong><time>' + esc(event.created_at) +
+      '</time></div><p>' + esc(event.details) + '</p><small>' +
+      esc(event.actor_name || "System") + (event.visibility === "STAFF" ? " · Staff note" : "") +
+      '</small></div></li>'
+    ).join("");
+    const person = item.student_name || item.student_username || "Student";
+    const unit = [item.course_code, item.course_title].filter(Boolean).join(" · ");
+    const assessment = item.assessment_name || "General academic issue";
+    const owner = item.owner_name || (item.owner_role ? caseOfficeLabel(item.owner_role) + " queue" : "Unassigned");
+    const options = ['<option value="' + esc(item.status) + '" selected>' + esc(caseStatusLabel(item.status)) + '</option>']
+      .concat(visibleStatuses.filter(status => status !== item.status).map(status =>
+        '<option value="' + esc(status) + '">' + esc(caseStatusLabel(status)) + '</option>'
+      )).join("");
+    const decisionHelp = canClose
+      ? '<p class="muted">Final decisions should follow the institution’s approved process and supporting evidence.</p>'
+      : '<p class="muted">You can investigate, request information or transfer ownership. Final closure requires an authorized reviewer.</p>';
+    return '<article class="academic-case-card staff-academic-case"><div class="academic-case-top"><div><p class="eyebrow">' +
+      esc(item.id) + ' · ' + esc(item.registration_number || item.student_username || "Student reference") +
+      '</p><h3>' + esc(caseCategoryLabel(item.category)) + '</h3><p class="muted">' +
+      esc(person) + (unit ? " · " + esc(unit) : "") + " · " + esc(assessment) +
+      '</p></div><span class="badge">' + esc(caseStatusLabel(item.status)) +
+      '</span></div><p class="academic-case-description">' + esc(item.description) +
+      '</p><div class="academic-case-owner"><span>Current responsibility</span><strong>' +
+      esc(owner) + '</strong><small>Updated ' + esc(item.updated_at) +
+      '</small></div>' +
+      (item.resolution_reason ? '<p class="case-decision-note"><strong>Decision note</strong> ' + esc(item.resolution_reason) + '</p>' : '') +
+      '<div class="case-timeline"><h4>Activity history</h4><ol>' +
+      (events || '<li class="muted">No activity has been recorded yet.</li>') +
+      '</ol></div><form class="case-staff-update" data-staff-case-update="' + esc(item.id) +
+      '"><div class="form-grid"><label>Update status<select name="status" required>' + options +
+      '</select></label><label>Internal work note<textarea name="details" rows="2" maxlength="2000" placeholder="Record what you checked or what the next office needs to do."></textarea></label></div>' +
+      '<label>Reason for a proposed or final decision<textarea name="resolution_reason" rows="2" maxlength="2000" placeholder="Required when proposing, confirming or rejecting an outcome."></textarea></label>' +
+      '<div class="actions"><button type="submit" class="button primary">Save case update</button></div>' +
+      decisionHelp + '</form></article>';
+  }).join("");
+
+  root.querySelectorAll(".case-staff-update").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const values = new FormData(form);
+      const status = String(values.get("status") || "");
+      const details = String(values.get("details") || "").trim();
+      const resolutionReason = String(values.get("resolution_reason") || "").trim();
+      if (["RESOLUTION_PROPOSED", "RESOLVED", "REJECTED"].includes(status) && !resolutionReason) {
+        toast("Add a reason before recording a proposed or final outcome.", "error");
+        return;
+      }
+      const button = form.querySelector('button[type="submit"]');
+      button.disabled = true;
+      try {
+        await api("/api/staff/examination-cases/" + encodeURIComponent(form.dataset.staffCaseUpdate) + "/update", {
+          method: "POST",
+          body: JSON.stringify({ status, details, resolution_reason: resolutionReason })
+        });
+        toast("Case updated. The student will see the status and public update.");
+        await loadStaffAcademicCases();
+      } catch (error) { toast(error.message, "error"); button.disabled = false; }
+    });
+  });
+}
+async function loadStaffAcademicCases() {
+  const data = await api("/api/staff/examination-cases");
+  state.staffCases = data.cases || [];
+  renderStaffAcademicCases(state.staffCases);
+  bindCaseFilters();
+}
+function bindCaseFilters() {
+  ["#staff-case-search", "#staff-case-status"].forEach(selector => {
+    const control = $(selector);
+    if (control && !control.dataset.bound) {
+      control.dataset.bound = "1";
+      control.addEventListener("input", () => renderStaffAcademicCases(state.staffCases || []));
+      control.addEventListener("change", () => renderStaffAcademicCases(state.staffCases || []));
+    }
+  });
+}
+
+$("#student-case-form")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = new FormData(form);
+  const category = String(values.get("category") || "");
+  const description = String(values.get("description") || "").trim();
+  const assessmentId = String(values.get("assessment_id") || "");
+  if (!category || description.length < 5) {
+    toast("Choose an issue type and describe what happened.", "error");
+    return;
+  }
+  const button = $("#student-case-submit");
+  button.disabled = true;
+  try {
+    const created = await api("/api/student/examination-cases", {
+      method: "POST",
+      body: JSON.stringify({ category, description, assessment_id: assessmentId })
+    });
+    form.reset();
+    toast("Request received. Your case reference is " + created.id + ".");
+    showView("cases");
+    await loadStudent();
+    await loadDashboard();
+  } catch (error) { toast(error.message, "error"); button.disabled = false; }
+});
+
+$("#student-cases-refresh")?.addEventListener("click", async () => {
+  try { await loadStudent(); toast("Your cases are up to date."); }
+  catch (error) { toast(error.message, "error"); }
+});
+$("#staff-cases-refresh")?.addEventListener("click", async () => {
+  try { await loadStaffAcademicCases(); toast("Case queue refreshed."); }
+  catch (error) { toast(error.message, "error"); }
+});
+
 // ── View loader ──────────────────────────────────────────────
 async function loadCurrentView() {
   try {
@@ -2593,6 +2884,8 @@ async function loadCurrentView() {
     if (state.user.role === "senate_office") await loadSenate();
     if (state.user.role === "portal_operator") await loadPortalOperator();
     if (state.user.role === "admin") await loadAdmin();
+    if (state.navView === "cases" && state.user.role !== "student") await loadStaffAcademicCases();
+    if (state.user.role === "registry" && state.navView === "home") await loadStaffAcademicCases();
     if (state.navView === "evidence") await loadEvidence();
     if (state.navView === "audit") await loadAuditSelector();
   } catch (error) {

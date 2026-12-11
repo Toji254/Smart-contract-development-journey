@@ -2223,6 +2223,166 @@ class MarkTrailPortalFeatureTests(unittest.TestCase):
                 "Resolved",
             )
 
+    def test_case_intake_prevents_duplicate_open_requests(self):
+        self.service.create_examination_case(
+            int(self.student_id), "MISSING_CAT_MARK",
+            "The mark is not visible in the student portal.",
+            assessment_id="assessment-cat1",
+        )
+        with self.assertRaisesRegex(AppError, "already have an open case"):
+            self.service.create_examination_case(
+                int(self.student_id), "MISSING_CAT_MARK",
+                "I am reporting the same missing CAT mark again.",
+                assessment_id="assessment-cat1",
+            )
+
+    def test_case_intake_rejects_assessments_outside_student_registration(self):
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO courses (id, code, title, lecturer_id, created_at)
+                VALUES ('course-unregistered', 'CSC 999', 'Unregistered Unit', ?, ?)
+                """,
+                (int(self.lecturer_id), "2026-12-11T00:00:00+00:00"),
+            )
+            conn.execute(
+                """
+                INSERT INTO assessments (id, course_id, name, max_mark, release_policy, created_at)
+                VALUES ('assessment-unregistered', 'course-unregistered', 'Final examination', 100, 'SENATE', ?)
+                """,
+                ("2026-12-11T00:00:00+00:00",),
+            )
+        with self.assertRaisesRegex(AppError, "not found for your registered units"):
+            self.service.create_examination_case(
+                int(self.student_id), "MISSING_EXAM_MARK",
+                "The result is missing.", assessment_id="assessment-unregistered",
+            )
+
+    def test_marks_case_routes_to_the_lecturer_assigned_to_the_unit(self):
+        created = self.service.create_examination_case(
+            int(self.student_id), "MISSING_CAT_MARK", "The CAT result is missing.",
+            assessment_id="assessment-cat1",
+        )
+        conn = self.db.connect()
+        try:
+            row = conn.execute(
+                "SELECT owner_id, owner_role FROM examination_cases WHERE id = ?",
+                (created["id"],),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["owner_id"], int(self.lecturer_id))
+        self.assertEqual(row["owner_role"], "lecturer")
+        lecturer_cases = self.service.staff_examination_cases(int(self.lecturer_id))
+        registry_cases = self.service.staff_examination_cases(int(self.registry_id))
+        self.assertTrue(any(item["id"] == created["id"] for item in lecturer_cases))
+        self.assertFalse(any(item["id"] == created["id"] for item in registry_cases))
+
+    def test_referral_transfers_case_into_the_destination_team_queue(self):
+        created = self.service.create_examination_case(
+            int(self.student_id), "MISSING_CAT_MARK", "The CAT result is missing.",
+            assessment_id="assessment-cat1",
+        )
+        result = self.service.update_examination_case(
+            int(self.lecturer_id), created["id"],
+            "REFERRED_TO_ACADEMIC_REGISTRY",
+            "The student registration record needs to be checked.",
+        )
+        self.assertEqual(result["owner_role"], "registry")
+        registry_cases = self.service.staff_examination_cases(int(self.registry_id))
+        self.assertTrue(any(item["id"] == created["id"] for item in registry_cases))
+        own_cases = self.service.student_examination_cases(int(self.student_id))
+        case = next(item for item in own_cases if item["id"] == created["id"])
+        self.assertEqual(case["status"], "REFERRED_TO_ACADEMIC_REGISTRY")
+        self.assertTrue(any(event["action"] == "REFERRED_TO_ACADEMIC_REGISTRY" for event in case["events"]))
+
+    def test_student_can_respond_to_a_case_that_requests_information(self):
+        created = self.service.create_examination_case(
+            int(self.student_id), "MISSING_EXAM_MARK", "My examination result is missing.",
+            assessment_id="assessment-exam",
+        )
+        self.service.update_examination_case(
+            int(self.lecturer_id), created["id"],
+            "AWAITING_STUDENT_INFORMATION",
+            "Please confirm the examination sitting and unit.",
+        )
+        result = self.service.respond_to_examination_case(
+            int(self.student_id), created["id"],
+            "I sat the main examination in the scheduled session.",
+        )
+        self.assertEqual(result["status"], "UNDER_INVESTIGATION")
+        case = next(
+            item for item in self.service.student_examination_cases(int(self.student_id))
+            if item["id"] == created["id"]
+        )
+        self.assertTrue(any(
+            event["action"] == "STUDENT_RESPONSE"
+            and "scheduled session" in event["details"]
+            for event in case["events"]
+        ))
+
+    def test_proposed_resolution_transfers_case_to_reviewer_team(self):
+        created = self.service.create_examination_case(
+            int(self.student_id), "MISSING_EXAM_MARK", "My examination result is missing.",
+            assessment_id="assessment-exam",
+        )
+        proposed = self.service.update_examination_case(
+            int(self.lecturer_id), created["id"], "RESOLUTION_PROPOSED",
+            "The published batch was checked and a correction has been proposed.",
+            "The examination return and approved correction record agree.",
+        )
+        self.assertEqual(proposed["owner_role"], "reviewer")
+        conn = self.db.connect()
+        try:
+            reviewer_id = int(conn.execute(
+                "SELECT id FROM users WHERE username='reviewer'"
+            ).fetchone()["id"])
+        finally:
+            conn.close()
+        reviewer_cases = self.service.staff_examination_cases(reviewer_id)
+        self.assertTrue(any(item["id"] == created["id"] for item in reviewer_cases))
+        proposed_student_case = next(
+            item for item in self.service.student_examination_cases(int(self.student_id))
+            if item["id"] == created["id"]
+        )
+        self.assertIsNone(proposed_student_case["resolution_reason"])
+        resolved = self.service.update_examination_case(
+            reviewer_id, created["id"], "RESOLVED",
+            "The supporting record was reviewed and the case outcome is confirmed.",
+            "The authorized review is complete. The official record must be checked in the university system.",
+        )
+        self.assertEqual(resolved["status"], "RESOLVED")
+        final_student_case = next(
+            item for item in self.service.student_examination_cases(int(self.student_id))
+            if item["id"] == created["id"]
+        )
+        self.assertEqual(
+            final_student_case["resolution_reason"],
+            "The authorized review is complete. The official record must be checked in the university system.",
+        )
+        lecturer_cases = self.service.staff_examination_cases(int(self.lecturer_id))
+        self.assertFalse(any(item["id"] == created["id"] for item in lecturer_cases))
+
+    def test_student_case_timeline_does_not_expose_internal_staff_notes(self):
+        created = self.service.create_examination_case(
+            int(self.student_id), "MISSING_EXAM_MARK", "My examination result is missing.",
+            assessment_id="assessment-exam",
+        )
+        self.service.update_examination_case(
+            int(self.lecturer_id), created["id"], "UNDER_INVESTIGATION",
+            "Internal note: compare the attendance register with the returned script packet.",
+        )
+        student_case = next(
+            item for item in self.service.student_examination_cases(int(self.student_id))
+            if item["id"] == created["id"]
+        )
+        staff_case = next(
+            item for item in self.service.staff_examination_cases(int(self.lecturer_id))
+            if item["id"] == created["id"]
+        )
+        self.assertFalse(any("Internal note" in event["details"] for event in student_case["events"]))
+        self.assertTrue(any("Internal note" in event["details"] for event in staff_case["events"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -533,6 +533,17 @@ class MarkTrailHandler(BaseHTTPRequestHandler):
                 201,
             )
 
+        match = re.fullmatch(r"/api/student/examination-cases/([^/]+)/response", path)
+        if method == "POST" and match:
+            body = self._body()
+            return self._send_json(
+                self.service.respond_to_examination_case(
+                    user_id,
+                    match.group(1),
+                    str(body.get("message", "")),
+                )
+            )
+
         if method == "GET" and path == "/api/staff/examination-cases":
             return self._send_json(
                 {"cases": self.service.staff_examination_cases(user_id)}
