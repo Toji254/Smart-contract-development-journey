@@ -2776,7 +2776,7 @@ function renderStaffAcademicCases(cases) {
         '<option value="' + esc(status) + '">' + esc(caseStatusLabel(status)) + '</option>'
       )).join("");
     const decisionHelp = canClose
-      ? '<p class="muted">Final decisions should be based on the institution's approved process and supporting evidence.</p>'
+      ? '<p class="muted">Final decisions should follow the institution’s approved process and supporting evidence.</p>'
       : '<p class="muted">You can investigate, request information or transfer ownership. Final closure requires an authorized reviewer.</p>';
     return '<article class="academic-case-card staff-academic-case"><div class="academic-case-top"><div><p class="eyebrow">' +
       esc(item.id) + ' · ' + esc(item.registration_number || item.student_username || "Student reference") +
