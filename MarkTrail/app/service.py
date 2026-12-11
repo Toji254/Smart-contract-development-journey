@@ -1910,15 +1910,6 @@ class AppService:
             """
             if user["role"] == "admin":
                 rows = conn.execute(query + " ORDER BY c.updated_at DESC, c.created_at DESC").fetchall()
-            elif user["role"] == "reviewer":
-                rows = conn.execute(
-                    query + """
-                    WHERE c.owner_id = ? OR (c.owner_id IS NULL AND c.owner_role = ?)
-                       OR c.status = 'RESOLUTION_PROPOSED'
-                    ORDER BY c.updated_at DESC, c.created_at DESC
-                    """,
-                    (user_id, user["role"]),
-                ).fetchall()
             else:
                 rows = conn.execute(
                     query + """
@@ -1981,6 +1972,7 @@ class AppService:
             "REFERRED_TO_LECTURER": "lecturer",
             "REFERRED_TO_EXAM_OFFICE": "exam_office",
             "REFERRED_TO_PORTAL_OPERATOR": "portal_operator",
+            "RESOLUTION_PROPOSED": "reviewer",
         }
         if status in {"RESOLVED", "REJECTED"} and user["role"] not in {"reviewer", "admin"}:
             raise AppError("Only an authorized reviewer or administrator can close a case.", 403)
@@ -1992,7 +1984,6 @@ class AppService:
             owns_case = (
                 row["owner_id"] == user_id
                 or (row["owner_id"] is None and row["owner_role"] == user["role"])
-                or (user["role"] == "reviewer" and row["status"] == "RESOLUTION_PROPOSED")
             )
             if user["role"] != "admin" and not owns_case:
                 raise AppError("This case is not assigned to your account or team.", 403)

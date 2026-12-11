@@ -2321,6 +2321,35 @@ class MarkTrailPortalFeatureTests(unittest.TestCase):
             for event in case["events"]
         ))
 
+    def test_proposed_resolution_transfers_case_to_reviewer_team(self):
+        created = self.service.create_examination_case(
+            int(self.student_id), "MISSING_EXAM_MARK", "My examination result is missing.",
+            assessment_id="assessment-exam",
+        )
+        proposed = self.service.update_examination_case(
+            int(self.lecturer_id), created["id"], "RESOLUTION_PROPOSED",
+            "The published batch was checked and a correction has been proposed.",
+            "The examination return and approved correction record agree.",
+        )
+        self.assertEqual(proposed["owner_role"], "reviewer")
+        conn = self.db.connect()
+        try:
+            reviewer_id = int(conn.execute(
+                "SELECT id FROM users WHERE username='reviewer'"
+            ).fetchone()["id"])
+        finally:
+            conn.close()
+        reviewer_cases = self.service.staff_examination_cases(reviewer_id)
+        self.assertTrue(any(item["id"] == created["id"] for item in reviewer_cases))
+        resolved = self.service.update_examination_case(
+            reviewer_id, created["id"], "RESOLVED",
+            "The supporting record was reviewed and the case outcome is confirmed.",
+            "The authorized review is complete. The official record must be checked in the university system.",
+        )
+        self.assertEqual(resolved["status"], "RESOLVED")
+        lecturer_cases = self.service.staff_examination_cases(int(self.lecturer_id))
+        self.assertFalse(any(item["id"] == created["id"] for item in lecturer_cases))
+
     def test_student_case_timeline_does_not_expose_internal_staff_notes(self):
         created = self.service.create_examination_case(
             int(self.student_id), "MISSING_EXAM_MARK", "My examination result is missing.",
